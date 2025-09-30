@@ -1,0 +1,82 @@
+from machine import Pin, UART, I2C
+import ssd1306
+import time
+
+# Dirección y registros MPU6050
+MPU6050_ADDR = 0x68
+PWR_MGMT_1 = 0x6B
+ACCEL_XOUT_H = 0x3B
+
+def mpu6050_init(i2c):
+    i2c.writeto_mem(MPU6050_ADDR, PWR_MGMT_1, b'\x00')  # Despierta MPU6050
+
+def mpu6050_read_accel_x(i2c):
+    data = i2c.readfrom_mem(MPU6050_ADDR, ACCEL_XOUT_H, 2)
+    raw = (data[0] << 8) | data[1]
+    if raw > 32767:
+        raw -= 65536
+    return raw
+
+def hamming74_encode(bits4):
+    d3, d2, d1, d0 = bits4
+    P1 = d3 ^ d2 ^ d0
+    P2 = d3 ^ d1 ^ d0
+    P4 = d2 ^ d1 ^ d0
+    return [P1, P2, d3, P4, d2, d1, d0] 
+
+def int16_to_bits16(value):
+    if value < 0:
+        value = (1 << 16) + value
+    return [(value >> i) & 1 for i in reversed(range(16))]
+
+def encode_16bit_with_hamming74(value):
+    bits16 = int16_to_bits16(value)
+    bloques = [bits16[i*4:(i+1)*4] for i in range(4)]
+    codigo = []
+    for b in bloques:
+        codigo.extend(hamming74_encode(b))
+    return codigo
+
+def write_trama_to_file(trama, filename="trama.txt"):
+    with open(filename, "w") as f:
+        bit_str = ''.join(str(bit) for bit in trama)
+        f.write(bit_str)
+
+def send_trama_uart0(uart, trama):
+    bit_str = ''.join(str(bit) for bit in trama)
+    uart.write(bit_str.encode())
+
+def init_oled():
+    i2c = I2C(0, scl=Pin(5), sda=Pin(4))
+    oled = ssd1306.SSD1306_I2C(128, 64, i2c)
+    return oled, i2c
+
+def mostrar_oled(oled, valor):
+    oled.fill(0)
+    oled.text("Valor aceleracion", 0, 0)
+    oled.text(str(valor), 0, 20)
+    oled.show()
+
+def main():
+    oled, i2c = init_oled()
+    uart0 = UART(0, baudrate=115200, tx=Pin(0), rx=Pin(1))
+    
+    mpu6050_init(i2c)
+    time.sleep(1)  # Espera estabilización
+    
+    # Leer valor solo una vez
+    valor_accel_x = mpu6050_read_accel_x(i2c)
+    trama = encode_16bit_with_hamming74(valor_accel_x)
+    write_trama_to_file(trama)  # Guardar la trama solo una vez
+    
+    while True:
+        send_trama_uart0(uart0, trama)
+        mostrar_oled(oled, valor_accel_x)
+        
+        print("Valor accel X (fijo):", valor_accel_x)
+        print("Trama enviada:", ''.join(str(b) for b in trama))
+        
+        time.sleep(5)
+
+if __name__ == "__main__":
+    main()
